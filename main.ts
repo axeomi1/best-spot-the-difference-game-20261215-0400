@@ -82,8 +82,39 @@ function handInTree(name: string): { files: number; bytes: number } {
   return { files: files.length, bytes };
 }
 
+/**
+ * Pixel size of a JPEG or PNG from its header bytes, or null when the
+ * header is truncated or in a format we do not hand in. The scorer
+ * wants exactly 1280x800 screenshots; checking the header here turns
+ * a silent wrong-size capture into a named local failure instead of
+ * a rejected dossier on the scoring machine.
+ */
+function imageSize(data: Buffer): { width: number; height: number } | null {
+  // PNG: 8-byte signature, then IHDR with big-endian width/height.
+  if (data.length >= 24 && data[0] === 0x89 && data[1] === 0x50) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  // JPEG: walk segments until a start-of-frame marker (C0/C1/C2)
+  // carries precision(1) + height(2) + width(2).
+  if (data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) {
+    let at = 2;
+    while (at + 9 < data.length) {
+      if (data[at] !== 0xff) return null;
+      const marker = data[at + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        return { height: data.readUInt16BE(at + 5), width: data.readUInt16BE(at + 7) };
+      }
+      if (marker === 0xd9 || marker === 0xda) return null; // EOI / SOS: no frame seen
+      at += 2 + data.readUInt16BE(at + 2);
+    }
+  }
+  return null;
+}
+
 // Sanity checks with friendly messages before the dossier library
 // refuses anything: the cover screenshot and the entry page matter.
+// Every screenshot is also reported (name, bytes, pixels) so the
+// hand-in log doubles as a manifest a human can eyeball.
 function preflight(): string[] {
   const problems: string[] = [];
   const index = join(here, 'game', 'index.html');
@@ -96,8 +127,18 @@ function preflight(): string[] {
     problems.push(`screenshots/ holds ${shots.length} images, want 3 or 4`);
   }
   for (const shot of shots) {
-    const size = statSync(join(shotsDir, shot)).size;
+    const path = join(shotsDir, shot);
+    const size = statSync(path).size;
     if (size > 262144) problems.push(`screenshots/${shot} is ${size} bytes, over 256 KiB`);
+    const dims = imageSize(readFileSync(path));
+    if (!dims) {
+      problems.push(`screenshots/${shot} has no readable JPEG/PNG header`);
+    } else if (dims.width !== 1280 || dims.height !== 800) {
+      problems.push(
+        `screenshots/${shot} is ${dims.width}x${dims.height}, want 1280x800`);
+    } else {
+      console.log(`screenshot ${shot}: ${size} bytes, ${dims.width}x${dims.height}`);
+    }
   }
   return problems;
 }
@@ -127,7 +168,13 @@ if (problems.length > 0) {
     const dossierPath = join(out, 'dossier.json');
     writeFileSync(dossierPath, dossier);
     makeWritable(dossierPath, 0o644);
-    console.log(`wrote dossier.json: ${dossier.length} bytes`);
+    console.log(`wrote dossier.json: ${dossier.length} bytes` +
+      ` (${(dossier.length / 1048576).toFixed(2)} MiB, ` +
+      `${game.files + shots.files} files handed in total)`);
+    if (dossier.length < 1000000) {
+      console.error('main.ts: warning: dossier.json is under 1.0 MB; ' +
+        'the entry text/screenshots may be thinner than intended');
+    }
   } catch (err) {
     if (!(err instanceof DossierError)) throw err;
     console.error(`main.ts: no dossier.json written: ${err.message}`);

@@ -1,9 +1,23 @@
 // Header HUD and footer dock: the big remaining counter lives here.
 import { remaining } from '../sim/state.js';
-import { fmtTime } from '../sim/scoring.js';
+import { comboAlive, fmtTime } from '../sim/scoring.js';
 import { tipFor } from '../data/tips.js';
+// The combo pill tells the truth about the 8-second chain window:
+// while a chain is alive it counts the seconds left to extend it,
+// and once the window lapses it reads x1 / COOLED instead of
+// advertising a multiplier the next find would not actually get.
+// A finished hunt keeps its earned combo on display.
+function comboPill(state) {
+  if (!state || state.combo < 2) return { value: 1, label: 'COMBO' };
+  if (state.over) return { value: state.combo, label: 'COMBO' };
+  const now = performance.now();
+  if (!comboAlive(state.lastFindAt, now)) return { value: 1, label: 'COOLED' };
+  const secs = Math.max(1, Math.ceil((state.lastFindAt + 8000 - now) / 1000));
+  return { value: state.combo, label: 'COMBO · ' + secs + 'S' };
+}
 export function renderHud(el, state, save) {
   const left = state ? remaining(state) : 0;
+  const combo = comboPill(state);
   const clock = state && state.mode === 'blitz'
     ? fmtTime(state.timeLeft) : fmtTime(state ? state.elapsed : 0);
   el.innerHTML =
@@ -13,8 +27,8 @@ export function renderHud(el, state, save) {
     '<div class="counter"><b>' + left + '</b><span>LEFT TO FIND</span></div>' +
     '<div class="pill"><b>' + clock + '</b><span>' +
     (state && state.mode === 'blitz' ? 'TIME LEFT' : 'TIME') + '</span></div>' +
-    '<div class="pill combo"><b>x' + (state ? Math.max(1, state.combo) : 1) +
-    '</b><span>COMBO</span></div>' +
+    '<div class="pill combo"><b>x' + combo.value +
+    '</b><span>' + combo.label + '</span></div>' +
     '<div class="pill"><b>' + (state ? state.score : 0) + '</b><span>SCORE</span></div>' +
     '<button id="btn-hint" class="gold"' + (state && state.hintsLeft > 0 ? '' : ' disabled') +
     '>Hint (' + (state ? state.hintsLeft : 0) + ')</button>' +
